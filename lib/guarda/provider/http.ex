@@ -59,7 +59,8 @@ defmodule Guarda.Provider.Http do
   @impl Guarda.Provider
   def init_provider(config) do
     # For HTTP, the config contains base_url, authentication headers, etc.
-    Logger.info("Initializing HTTP Provider actor with config: #{inspect(config)}")
+    # Log only non-sensitive fields so credentials never end up in the logs.
+    Logger.info("Initializing HTTP Provider actor for base_url: #{inspect(config[:base_url])}")
     {:ok, config}
   end
 
