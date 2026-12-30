@@ -15,10 +15,15 @@ defmodule Guarda.Provider.Http do
       end
 
     case logical_name do
-      nil -> GenServer.start_link(__MODULE__, config)
+      nil ->
+        GenServer.start_link(__MODULE__, config)
+
       name ->
         meta = %{module: __MODULE__, started_at: DateTime.utc_now()}
-        GenServer.start_link(__MODULE__, config, name: {:via, Registry, {Guarda.ProviderRegistry, name, meta}})
+
+        GenServer.start_link(__MODULE__, config,
+          name: {:via, Registry, {Guarda.ProviderRegistry, name, meta}}
+        )
     end
   end
 
@@ -67,8 +72,11 @@ defmodule Guarda.Provider.Http do
     headers = Map.get(state, :headers, [])
 
     case Req.get(target_url, headers: headers) do
-      {:ok, response} ->
+      {:ok, %{status: status} = response} when status in 200..299 ->
         {:ok, %{status: response.status, source: "http", data: response.body}}
+
+      {:ok, %{status: status}} ->
+        {:error, {:http_status, status}}
 
       {:error, exception} ->
         Logger.error("HTTP request failed: #{inspect(exception)}")
