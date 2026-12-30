@@ -15,6 +15,7 @@ defmodule GuardaWeb.QueryControllerCacheTest do
       case {conn.request_path, get_req_header(conn, "authorization")} do
         {"/a/patients", _} -> send_resp(conn, 200, "rows from source A")
         {"/b/patients", _} -> send_resp(conn, 200, "rows from source B")
+        {"/server-error", _} -> send_resp(conn, 500, "upstream server error")
         {"/private/patients", ["Bearer right-token"]} -> send_resp(conn, 200, "private rows")
         {"/private/patients", _} -> send_resp(conn, 401, "unauthorized")
         _ -> send_resp(conn, 404, "not found")
@@ -98,6 +99,27 @@ defmodule GuardaWeb.QueryControllerCacheTest do
   end
 
   describe "caching of failed queries" do
+    test "HTTP non-success responses are errors and are not cached", ctx do
+      for path <- ["/missing", "/server-error"] do
+        body =
+          http_query(%{"base_url" => ctx.base_url})
+          |> Map.put("query", path)
+
+        hits_before = source_hits(ctx.counter)
+        first = run_query(ctx.api_key, body)
+        assert json_response(first, 422)["status"] == "error"
+        assert get_resp_header(first, "x-cache") == []
+        assert Guarda.QueryCache.stats().entries == 0
+        assert source_hits(ctx.counter) > hits_before
+
+        hits_before = source_hits(ctx.counter)
+        second = run_query(ctx.api_key, body)
+        assert json_response(second, 422)["status"] == "error"
+        assert Guarda.QueryCache.stats().entries == 0
+        assert source_hits(ctx.counter) > hits_before
+      end
+    end
+
     test "a query that fails is not cached", ctx do
       # Nothing listens on port 1, so the Postgres provider returns an error.
       # The short queue settings make the pool give up quickly.
@@ -150,7 +172,8 @@ defmodule GuardaWeb.QueryControllerCacheTest do
 
       second = run_query(ctx.api_key, http_query(bad))
 
-      assert get_resp_header(second, "x-cache") == ["MISS"]
+      assert json_response(second, 422)["status"] == "error"
+      assert get_resp_header(second, "x-cache") == []
       refute second.resp_body =~ "private rows"
       assert source_hits(ctx.counter) == 2
     end
