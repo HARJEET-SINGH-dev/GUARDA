@@ -16,6 +16,9 @@ defmodule Guarda.Federation.Join do
     * `join_type` - :inner | :left | :right (default: :inner)
     * `caller` - Claims of the user who asked, for the audit log. A side is logged under its
       `:provider` if it has one, otherwise under its module
+
+  As in SQL, rows with a null key match nothing. A key that is not a column of a SQL result is an error.
+  In a MongoDB result it counts as null.
   """
   def execute(left, right, join_on, join_type \\ :inner, caller \\ nil) do
     # Execute both queries in parallel
@@ -28,17 +31,20 @@ defmodule Guarda.Federation.Join do
 
     case {left_result, right_result} do
       {{:ok, left_data}, {:ok, right_data}} ->
-        joined = perform_join(left_data, right_data, join_on, join_type)
-        {:ok, %{
-          join_type: join_type,
-          left_source: left[:alias] || "left",
-          right_source: right[:alias] || "right",
-          left_count: count_records(left_data),
-          right_count: count_records(right_data),
-          result_count: length(joined),
-          columns: merge_columns(left_data, right_data, left[:alias], right[:alias]),
-          rows: joined
-        }}
+        with :ok <- check_key("left", left_data, join_on.left_key),
+             :ok <- check_key("right", right_data, join_on.right_key) do
+          joined = perform_join(left_data, right_data, join_on, join_type)
+          {:ok, %{
+            join_type: join_type,
+            left_source: left[:alias] || "left",
+            right_source: right[:alias] || "right",
+            left_count: count_records(left_data),
+            right_count: count_records(right_data),
+            result_count: length(joined),
+            columns: merge_columns(left_data, right_data, left[:alias], right[:alias]),
+            rows: joined
+          }}
+        end
 
       {{:error, reason}, _} ->
         {:error, "Left query failed: #{inspect(reason)}"}
@@ -65,12 +71,31 @@ defmodule Guarda.Federation.Join do
     end
   end
 
+  # Without this check a misspelled key reads as nil in every row.
+  defp check_key(side, %{data: %{columns: columns}}, key) do
+    if key in columns do
+      :ok
+    else
+      {:error,
+       "Join key #{inspect(key)} is not a column of the #{side} result. " <>
+         "Its columns are: #{Enum.join(columns, ", ")}"}
+    end
+  end
+
+  # MongoDB documents may leave a field out, so a missing key is not an error there.
+  defp check_key(_side, _data, _key), do: :ok
+
+  # Rows with a null key are left out, so they never match.
+  defp index_by(rows, key) do
+    rows |> Enum.reject(&is_nil(Map.get(&1, key))) |> Enum.group_by(&Map.get(&1, key))
+  end
+
   defp perform_join(left, right, %{left_key: lk, right_key: rk}, join_type) do
     left_rows = to_row_maps(left)
     right_rows = to_row_maps(right)
 
     # Build index on right side for efficiency
-    right_index = Enum.group_by(right_rows, &Map.get(&1, rk))
+    right_index = index_by(right_rows, rk)
 
     case join_type do
       :inner ->
@@ -90,7 +115,7 @@ defmodule Guarda.Federation.Join do
         end)
 
       :right ->
-        left_index = Enum.group_by(left_rows, &Map.get(&1, lk))
+        left_index = index_by(left_rows, lk)
         Enum.flat_map(right_rows, fn rr ->
           key = Map.get(rr, rk)
           case Map.get(left_index, key, []) do
