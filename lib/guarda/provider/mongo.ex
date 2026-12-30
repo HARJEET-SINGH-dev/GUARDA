@@ -80,11 +80,9 @@ defmodule Guarda.Provider.Mongo do
 
   @impl Guarda.Provider
   def execute_query(mongo_payload, state) do
-    collection = Map.get(mongo_payload, :collection, "records")
-    filter = Map.get(mongo_payload, :filter, %{})
-    limit = Map.get(mongo_payload, :limit) || Map.get(state, :query_limit) || @default_limit
+    {collection, filter, limit} = find_args(mongo_payload, state)
 
-    Logger.info("Executing federated Mongo find on [#{collection}]: #{inspect(filter)} (limit: #{limit})")
+    Logger.info("Executing federated Mongo find on [#{inspect(collection)}]: #{inspect(filter)} (limit: #{inspect(limit)})")
 
     try do
       # Use the process pid from state instead of the hardcoded global pool name
@@ -110,6 +108,19 @@ defmodule Guarda.Provider.Mongo do
         Logger.error("MongoDB execution failed: #{inspect(e)}")
         {:error, e}
     end
+  end
+
+  @doc """
+  Returns `{collection, filter, limit}` for a query. The keys of the query can be atoms, or strings
+  when it comes straight from JSON.
+  """
+  def find_args(mongo_payload, state) do
+    limit = field(mongo_payload, :limit, nil) || Map.get(state, :query_limit) || @default_limit
+    {field(mongo_payload, :collection, "records"), field(mongo_payload, :filter, %{}), limit}
+  end
+
+  defp field(payload, key, default) do
+    Map.get(payload, key, Map.get(payload, Atom.to_string(key), default))
   end
 
   @impl Guarda.Provider

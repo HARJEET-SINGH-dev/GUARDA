@@ -93,7 +93,46 @@ defmodule Guarda.Integration.FederationTest do
     assert result_data.source == "mongodb"
   end
 
+  test "MongoDB Provider reads the collection, filter and limit of a JSON query" do
+    {:ok, mongo} = Mongo.start_link(url: @mongo_config.url)
+    collection = "animals_#{System.unique_integer([:positive])}"
+    on_exit(fn -> drop_collection(collection) end)
+
+    # Text ids, given in this order
+    animals = [
+      %{"_id" => "a", "kind" => "cow"},
+      %{"_id" => "b", "kind" => "dog"},
+      %{"_id" => "c", "kind" => "cow"}
+    ]
+
+    Mongo.insert_many!(mongo, collection, animals)
+
+    {:ok, pid} = Guarda.ProviderSupervisor.start_provider(Guarda.Provider.Mongo, @mongo_config)
+    on_exit(fn -> Guarda.ProviderSupervisor.stop_provider(pid) end)
+
+    ids = fn query ->
+      assert {:ok, result} = Guarda.Provider.Mongo.execute(pid, query)
+      Enum.map(result.data.documents, & &1["_id"])
+    end
+
+    assert ids.(%{"collection" => collection}) == ["a", "b", "c"]
+    assert ids.(%{"collection" => collection, "filter" => %{"kind" => "cow"}}) == ["a", "c"]
+    assert ids.(%{"collection" => collection, "limit" => 1}) == ["a"]
+
+    # A wrong type is an error and leaves the provider running, also when queries are logged
+    Logger.put_module_level(Guarda.Provider.Mongo, :info)
+    on_exit(fn -> Logger.delete_module_level(Guarda.Provider.Mongo) end)
+    assert {:error, _} = Guarda.Provider.Mongo.execute(pid, %{"collection" => %{}})
+    assert ids.(%{"collection" => collection, "limit" => 1}) == ["a"]
+  end
+
   # --- Helpers ---
+
+  defp drop_collection(collection) do
+    {:ok, mongo} = Mongo.start_link(url: @mongo_config.url)
+    Mongo.drop_collection(mongo, collection)
+    GenServer.stop(mongo)
+  end
 
   defp wait_for_services do
     # Retry connecting to Postgres to verify Docker services are up
